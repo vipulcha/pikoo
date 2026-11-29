@@ -83,6 +83,7 @@ const TIP_LABELS: Record<string, string> = {
   autostart: "Auto-start", space: "Space to start/pause", addtime: "+5 min", schedule: "Schedule a session",
   leaderboard: "Leaderboard", privacy: "Private tasks", music: "Music", theme: "Background",
   notify: "Notifications", embed: "Notion / stream timer", silent: "Silent rooms",
+  notify_ask: "Notifications, asked as focus starts",
 };
 
 // Click events (what=…) in plain words; anything new shows its raw name

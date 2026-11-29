@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createRoom } from "@/lib/api";
 import { getUserId } from "@/components/NamePrompt";
 import { notifyFocusEnd, notifyBreakEnd } from "@/lib/audio";
+import { NotifyAsk } from "@/components/NotifyAsk";
 
 const fmt = (s: number) => {
   const h = Math.floor(s / 3600);
@@ -136,6 +137,7 @@ export function SoloTimer({ focusMin, breakMin }: { focusMin: number; breakMin: 
           {running ? "Pause" : left === lengthOf(phase) ? "Start" : "Resume"}
         </button>
       </div>
+      <NotifyAsk active={running && phase === "focus"} where="solo_focus" className="mt-5" />
 
       <div className="mt-8 flex flex-col items-center gap-2">
         <button onClick={makeShared} disabled={sharing} className="text-sm text-white/70 hover:text-white underline underline-offset-4 decoration-white/30 disabled:opacity-50">
