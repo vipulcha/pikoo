@@ -12,6 +12,7 @@ import { LibraryRoom, LIBRARY_REACTIONS, librarySchedule, displayedLibraryCount,
 import { serverNow, syncClock } from "@/lib/clock";
 import { useFocusCounter } from "@/lib/hooks/useFocusStats";
 import { notifyFocusEnd, notifyBreakEnd, getNotificationPermission, requestNotificationPermission } from "@/lib/audio";
+import { NotifyAsk } from "@/components/NotifyAsk";
 import { useDevStatus } from "@/components/DevRoomBits";
 import { DEV_PATH } from "@/lib/devRoom";
 
@@ -197,6 +198,7 @@ export function LibraryRoomView({ room, initialNow, initialCount, focusedThisWee
           Silent room · {room.focusMin} min focus, {room.breakMin} min break · the timer runs on a fixed schedule for everyone
         </p>
         <NextSessionLine roomId={room.id} className="mt-2 text-center" />
+        <NotifyAsk active={joined && !showIntro && s?.phase === "focus"} where="silent_focus" className="mt-5" />
 
         {alone && !emptyHidden && !showIntro && (
           <div className="relative mt-8 w-full max-w-md rounded-2xl bg-white/5 border border-white/10 px-5 pt-4 pb-5 text-center animate-fade-in">

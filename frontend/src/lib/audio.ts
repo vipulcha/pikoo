@@ -156,19 +156,61 @@ export async function requestNotificationPermission(where?: string): Promise<Not
   if (Notification.permission !== "denied") {
     const permission = await Notification.requestPermission();
     trace("notify", { result: permission, where });
+    if (permission === "granted") void notifyWorker();
     return permission;
   }
 
   return Notification.permission;
 }
 
-// Show a browser notification (works even in background tabs)
+// Chrome on Android can't show a notification from the page (`new Notification`
+// throws there); only a service worker can. public/notify-sw.js does just that: no
+// fetch handler, no caching, and a scope no page lives at, so it can't change how
+// any page loads. It's only registered once notifications are allowed.
+const NOTIFY_SW_URL = "/notify-sw.js";
+const NOTIFY_SW_SCOPE = "/notify-sw/";
+let notifyWorkerReady: Promise<ServiceWorkerRegistration | null> | null = null;
+
+function notifyWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return Promise.resolve(null);
+  if (!notifyWorkerReady) {
+    const ready = (async () => {
+      const reg = await navigator.serviceWorker.register(NOTIFY_SW_URL, { scope: NOTIFY_SW_SCOPE });
+      const sw = reg.installing ?? reg.waiting;
+      if (!reg.active && sw) {
+        await new Promise<void>((resolve) => {
+          const check = () => {
+            if (sw.state === "activated" || sw.state === "redundant") resolve();
+          };
+          sw.addEventListener("statechange", check);
+          check();
+        });
+      }
+      return reg.active ? reg : null;
+    })();
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000));
+    notifyWorkerReady = Promise.race([ready, timeout]).catch(() => null);
+    // Try again next time if it didn't work out
+    void notifyWorkerReady.then((reg) => { if (!reg) notifyWorkerReady = null; });
+  }
+  return notifyWorkerReady;
+}
+
+/** Gets the notification worker ready ahead of time when notifications are already allowed */
+export function prepareNotifications(): void {
+  if (getNotificationPermission() === "granted") void notifyWorker();
+}
+
+// Show a browser notification (works even in background tabs). Never throws, so
+// the chime after it always plays.
 function showNotification(title: string, body: string, tag: string): void {
   if (typeof window === "undefined" || !("Notification" in window)) {
     return;
   }
 
-  if (Notification.permission === "granted") {
+  if (Notification.permission !== "granted") return;
+
+  try {
     const notification = new Notification(title, {
       body,
       tag, // Prevents duplicate notifications
@@ -185,7 +227,15 @@ function showNotification(title: string, body: string, tag: string): void {
       window.focus();
       notification.close();
     };
+    return;
+  } catch {
+    // Android Chrome: only a service worker may show it (below)
   }
+
+  const url = window.location.href;
+  void notifyWorker()
+    .then((reg) => reg?.showNotification(title, { body, tag, icon: "/favicon.ico", data: { url } }))
+    .catch((e) => console.warn("Failed to show notification:", e));
 }
 
 // ============================================

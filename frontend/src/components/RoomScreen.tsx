@@ -25,6 +25,7 @@ import { WelcomePrompt } from "@/components/WelcomePrompt";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { RoomSettings, Phase } from "@/lib/types";
 import { notifyFocusEnd, notifyBreakEnd, requestNotificationPermission, getNotificationPermission } from "@/lib/audio";
+import { NotifyAsk } from "@/components/NotifyAsk";
 import Link from "next/link";
 import { serverNow } from "@/lib/clock";
 import { trace } from "@/lib/trace";
@@ -650,6 +651,14 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
               phase={timer.phase}
               onAdd={actions.addTime}
               disabled={controlsLocked}
+            />
+            {/* Not behind the "what are you working on?" prompts: it fades in once they're closed.
+                The session prompt only draws when there are unfinished tasks to pick from;
+                otherwise its flag stays on all focus block while nothing is on screen */}
+            <NotifyAsk
+              active={timer.running && timer.phase === "focus" && !showWelcomePrompt && !(showSessionPrompt && !!myTodos?.todos.some((t) => !t.completed))}
+              where="room_focus"
+              className="mt-4"
             />
             <div className="mt-5 flex items-center justify-center empty:hidden">
               <ScheduleChip
