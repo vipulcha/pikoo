@@ -652,8 +652,14 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
               onAdd={actions.addTime}
               disabled={controlsLocked}
             />
-            {/* Not behind the "what are you working on?" prompts: it fades in once they're closed */}
-            <NotifyAsk active={timer.running && timer.phase === "focus" && !showWelcomePrompt && !showSessionPrompt} where="room_focus" className="mt-4" />
+            {/* Not behind the "what are you working on?" prompts: it fades in once they're closed.
+                The session prompt only draws when there are unfinished tasks to pick from;
+                otherwise its flag stays on all focus block while nothing is on screen */}
+            <NotifyAsk
+              active={timer.running && timer.phase === "focus" && !showWelcomePrompt && !(showSessionPrompt && !!myTodos?.todos.some((t) => !t.completed))}
+              where="room_focus"
+              className="mt-4"
+            />
             <div className="mt-5 flex items-center justify-center empty:hidden">
               <ScheduleChip
                 schedule={room.schedule}
