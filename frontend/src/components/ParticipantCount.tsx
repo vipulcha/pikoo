@@ -18,6 +18,8 @@ interface GroupedParticipant {
   uniqueId: string;
   name: string;
   connectionCount: number;
+  /** Their connection dropped (tab in the background, phone locked) and hasn't come back yet */
+  away: boolean;
 }
 
 export function ParticipantCount({ participants, isConnected, hostId, hostLabel = "host", onRemove, myId }: ParticipantCountProps) {
@@ -39,26 +41,27 @@ export function ParticipantCount({ participants, isConnected, hostId, hostLabel 
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showList]);
 
-  // Group participants by uniqueId (same user with multiple tabs = 1 entry)
+  // Group participants by uniqueId (same user with multiple tabs = 1 entry); people who
+  // are away go after everyone who's here
   const groupedParticipants = useMemo(() => {
     const groups = new Map<string, GroupedParticipant>();
-    
+
     for (const p of participants) {
-      // Track the first uniqueId (host)
-      
       const existing = groups.get(p.uniqueId);
       if (existing) {
-        existing.connectionCount++;
+        if (!p.away) existing.connectionCount++;
+        existing.away = existing.away && !!p.away;
       } else {
         groups.set(p.uniqueId, {
           uniqueId: p.uniqueId,
           name: p.name,
-          connectionCount: 1,
+          connectionCount: p.away ? 0 : 1,
+          away: !!p.away,
         });
       }
     }
-    
-    return Array.from(groups.values());
+
+    return Array.from(groups.values()).sort((a, b) => Number(a.away) - Number(b.away));
   }, [participants]);
 
   const uniqueCount = groupedParticipants.length;
@@ -101,17 +104,22 @@ export function ParticipantCount({ participants, isConnected, hostId, hostLabel 
           </div>
           <ul className="py-1 max-h-48 overflow-y-auto">
             {groupedParticipants.map((participant) => (
-              <li 
-                key={participant.uniqueId} 
+              <li
+                key={participant.uniqueId}
                 className="px-3 py-2 flex items-center gap-2 hover:bg-white/5"
               >
-                <span className="w-6 h-6 rounded-full bg-gradient-to-br from-rose-500 to-purple-500 flex items-center justify-center text-xs font-medium">
+                <span className={`w-6 h-6 rounded-full bg-gradient-to-br from-rose-500 to-purple-500 flex items-center justify-center text-xs font-medium ${participant.away ? "opacity-40 grayscale" : ""}`}>
                   {participant.name.charAt(0).toUpperCase()}
                 </span>
-                <span className="text-white/80 text-sm truncate flex-1">
+                <span className={`text-sm truncate flex-1 ${participant.away ? "text-white/40" : "text-white/80"}`}>
                   {participant.name}
                 </span>
                 <span className="flex items-center gap-1">
+                  {participant.away && (
+                    <span className="text-xs text-white/40" title="Their connection dropped, like a tab in the background or a locked phone. They stay listed for up to 30 minutes.">
+                      away
+                    </span>
+                  )}
                   {hostId && participant.uniqueId === hostId && (
                     <span className="text-xs text-amber-400/80 bg-amber-400/10 px-1.5 py-0.5 rounded">{hostLabel}</span>
                   )}

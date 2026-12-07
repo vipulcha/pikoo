@@ -364,8 +364,9 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
   const { timer, settings, participants, userTodos } = room;
 
   // Host mode: only the creator controls the timer, and only while they're in the room
+  // (listed as away doesn't count, as on the server)
   const hostId = settings.mode === "host" ? room.hostId : null;
-  const host = hostId ? participants.find(p => p.uniqueId === hostId) : undefined;
+  const host = hostId ? participants.find(p => p.uniqueId === hostId && !p.away) : undefined;
   // In the work-with-dev room only the developer ever controls the timer
   const controlsLocked = dev ? !dev.isHost : !!host && hostId !== uniqueId;
   const shareLink = `${typeof window !== "undefined" ? window.location.origin : ""}${dev ? dev.path : `/r/${roomId}`}`;

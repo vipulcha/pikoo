@@ -28,9 +28,10 @@ import {
   setTodoVisibility,
   reorderTodos,
   addActivity,
+  pushActivity,
   setSchedule,
 } from "./store.js";
-import { ChatMessage, UserTodos, getInitialTimerState } from "./types.js";
+import { ChatMessage, Participant, UserTodos, getInitialTimerState } from "./types.js";
 import { track, logJoin, logVisitor, formatStay, markCrawler } from "./stats.js";
 import { setupLibraryHandlers } from "./library.js";
 import { log } from "./logger.js";
@@ -102,13 +103,13 @@ function rateLimited(socket: Socket, label?: string): boolean {
 }
 
 // In host mode only the creator controls the timer, but only while they're in the room
-// (otherwise the room would be stuck if they leave). Rooms without a recorded host stay open.
+// (otherwise the room would be stuck if they leave or are away). Rooms without a recorded host stay open.
 function canControl(room: RoomState, uniqueId: string): boolean {
   // The work-with-dev room is the developer's session: only they ever control it
   if (room.id === DEV_ROOM_ID) return !!room.hostId && room.hostId === uniqueId;
   if (room.settings.mode !== "host" || !room.hostId) return true;
   if (room.hostId === uniqueId) return true;
-  return !room.participants.some(p => p.uniqueId === room.hostId);
+  return !room.participants.some(p => p.uniqueId === room.hostId && !p.away);
 }
 
 // ============================================
@@ -131,36 +132,195 @@ async function emitTodos(io: Server, roomId: string, userTodos: RoomState["userT
 }
 
 // ============================================
-// Leave grace period
+// Leaving a room, and being away
 // ============================================
-// A dropped connection (phone screen off, Wi-Fi blip, laptop lid) usually comes
-// back within a minute. The person stays listed that long, so the room doesn't
-// see them leave and rejoin; the leave is announced only if they don't return.
+// A person leaves when their last connection to the room goes, not when one of
+// several tabs (or a phone next to a laptop) closes. How it went decides the rest:
+// - The page closed the connection (tab closed, left the room page): the leave is
+//   announced CLOSED_GRACE_MS later, just long enough for a reload to come back quietly.
+// - The connection dropped (tab in the background, phone app switch, laptop asleep,
+//   Wi-Fi): they stay listed as away for up to AWAY_MS. If they're back in that time
+//   the room sees nothing; otherwise the leave is announced, dated when they went.
 
-const LEAVE_GRACE_MS = 60_000;
+const CLOSED_GRACE_MS = 15_000;
+const AWAY_MS = 30 * 60_000;
+/** Work-with-dev room: how long the developer's dropped connection gets before the session-end countdown */
+const DEV_DROP_GRACE_MS = 60_000;
+/** Connections listed in Redis that this server never had dropped around when it started (a deploy or restart) */
+const BOOT_AT = Date.now();
+
+type LeaveHow = "closed" | "dropped";
 
 interface PendingLeave {
   roomId: string;
   uniqueId: string;
   name: string;
+  /** When their visit started (0 if unknown) */
   joinedAt: number;
+  /** When their last connection went */
   leftAt: number;
+  how: LeaveHow;
+  /** What the timer was doing when they went, for the leave line */
+  moment: string;
+  /** Their entries still listed in room.participants */
+  socketIds: Set<string>;
   timer: NodeJS.Timeout;
 }
 
-// Keyed by the dropped connection's socket id (its entry stays in room.participants meanwhile)
+// One per person and room
 const pendingLeaves = new Map<string, PendingLeave>();
+const leaveKey = (roomId: string, uniqueId: string) => `${roomId}\n${uniqueId}`;
+
+// A deploy or restart is under way: leave the room lists as they are, the next server picks them up
+let shuttingDown = false;
+export function stopLeaves(): void {
+  shuttingDown = true;
+  for (const p of pendingLeaves.values()) clearTimeout(p.timer);
+}
 
 /** The same person coming back to the same room: stop their pending leave and return it */
-function takePendingLeave(roomId: string, uniqueId: string): (PendingLeave & { socketId: string }) | undefined {
-  for (const [socketId, p] of pendingLeaves) {
-    if (p.roomId === roomId && p.uniqueId === uniqueId) {
-      clearTimeout(p.timer);
-      pendingLeaves.delete(socketId);
-      return { ...p, socketId };
+function takePendingLeave(roomId: string, uniqueId: string): PendingLeave | undefined {
+  const key = leaveKey(roomId, uniqueId);
+  const p = pendingLeaves.get(key);
+  if (!p) return undefined;
+  clearTimeout(p.timer);
+  pendingLeaves.delete(key);
+  return p;
+}
+
+/** How many of this person's connections are in the room right now (other tabs, other devices) */
+async function liveConnections(io: Server, roomId: string, uniqueId: string, exceptSocketId?: string): Promise<number> {
+  const sockets = await io.in(roomId).fetchSockets();
+  return sockets.filter((s) => s.data.uniqueId === uniqueId && s.id !== exceptSocketId).length;
+}
+
+// Must be called while holding the room lock
+// Their last connection went: announce the leave later, unless they come back first
+async function beginLeave(
+  io: Server,
+  leave: Omit<PendingLeave, "timer" | "socketIds"> & { socketIds: string[] },
+): Promise<void> {
+  const key = leaveKey(leave.roomId, leave.uniqueId);
+  const existing = pendingLeaves.get(key);
+  if (existing) clearTimeout(existing.timer);
+  // Two tabs that dropped together: one leave, from the earlier start to the later end
+  const newer = !existing || leave.leftAt >= existing.leftAt;
+  const p: PendingLeave = {
+    ...(newer ? leave : existing),
+    joinedAt: existing && existing.joinedAt && (!leave.joinedAt || existing.joinedAt < leave.joinedAt) ? existing.joinedAt : leave.joinedAt,
+    socketIds: new Set([...(existing?.socketIds ?? []), ...leave.socketIds]),
+    timer: undefined as unknown as NodeJS.Timeout,
+  };
+  const wait = p.how === "closed" ? CLOSED_GRACE_MS : AWAY_MS;
+  p.timer = setTimeout(() => {
+    withRoomLock(p.roomId, () => finishPendingLeave(io, p)).catch((err) => {
+      log.socket.error("Delayed leave error", { error: String(err), roomId: p.roomId });
+    });
+  }, Math.max(0, p.leftAt + wait - Date.now()));
+  p.timer.unref();
+  pendingLeaves.set(key, p);
+
+  const room = await getRoom(p.roomId);
+  if (!room) return;
+  // Dropped: shown as away in the room
+  if (p.how === "dropped") {
+    let changed = false;
+    for (const e of room.participants) {
+      if (p.socketIds.has(e.id) && e.away !== p.leftAt) {
+        e.away = p.leftAt;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveRoom(room);
+      io.to(p.roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants: room.participants });
     }
   }
-  return undefined;
+  // The developer's last connection is gone: end the session unless they're back soon
+  if (p.roomId === DEV_ROOM_ID && room.devLive && room.hostId === p.uniqueId) {
+    scheduleDevAwayCheck(io, (p.how === "closed" ? CLOSED_GRACE_MS : DEV_DROP_GRACE_MS) + DEV_AWAY_MS);
+  }
+}
+
+// Must be called while holding the room lock
+async function finishPendingLeave(io: Server, p: PendingLeave): Promise<void> {
+  const key = leaveKey(p.roomId, p.uniqueId);
+  if (pendingLeaves.get(key) !== p) return; // they came back, or a newer leave replaced this one
+  pendingLeaves.delete(key);
+  clearTimeout(p.timer);
+  await finishLeave(io, p.roomId, [...p.socketIds], p.uniqueId, p.name, p.joinedAt, p.leftAt, p.moment, p.how);
+}
+
+// Must be called while holding the room lock
+// Someone else holds this name only because they're away or just closed their page:
+// they've left (often it's the same person, now on another device)
+async function releaseName(io: Server, roomId: string, uniqueId: string, name: string): Promise<void> {
+  if (name === "Anonymous") return;
+  const room = await getRoom(roomId);
+  if (!room) return;
+  const holders = new Set(room.participants
+    .filter((e) => e.uniqueId !== uniqueId && e.name.toLowerCase() === name.toLowerCase())
+    .map((e) => e.uniqueId));
+  for (const holder of holders) {
+    const p = pendingLeaves.get(leaveKey(roomId, holder));
+    if (p) await finishPendingLeave(io, p);
+  }
+}
+
+// Must be called while holding the room lock
+// Entries whose connection this server doesn't have: from before a deploy or restart
+// (or a disconnect that was missed). Each person becomes away from when they went
+// (when this server started, if not known), or has left if that's longer ago than
+// AWAY_MS. The joining person's own entries are returned for them to take over.
+async function adoptStaleEntries(io: Server, roomId: string, joiningUniqueId: string): Promise<{ socketIds: string[]; joinedAt: number } | undefined> {
+  const room = await getRoom(roomId);
+  if (!room) return undefined;
+  const sockets = await io.in(roomId).fetchSockets();
+  const connected = new Set(sockets.map((s) => s.id));
+  const hereNow = new Set(sockets.map((s) => s.data.uniqueId as string | undefined));
+  const leaving = new Set<string>();
+  for (const p of pendingLeaves.values()) if (p.roomId === roomId) for (const id of p.socketIds) leaving.add(id);
+
+  const stale = room.participants.filter((e) => {
+    if (connected.has(e.id) || leaving.has(e.id)) return false;
+    if (io.sockets.sockets.get(e.id)?.connected) return false; // connected, about to join (race)
+    return true;
+  });
+  if (!stale.length) return undefined;
+
+  const byPerson = new Map<string, Participant[]>();
+  for (const e of stale) byPerson.set(e.uniqueId, [...(byPerson.get(e.uniqueId) ?? []), e]);
+
+  // Still here on another connection, or already leaving: these entries just go
+  const quiet = new Set<string>();
+  for (const [uid, entries] of byPerson) {
+    if (hereNow.has(uid) || pendingLeaves.has(leaveKey(roomId, uid))) {
+      for (const e of entries) quiet.add(e.id);
+      byPerson.delete(uid);
+    }
+  }
+  if (quiet.size) {
+    room.participants = room.participants.filter((e) => !quiet.has(e.id));
+    await saveRoom(room);
+    io.to(roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants: room.participants });
+  }
+
+  let own: { socketIds: string[]; joinedAt: number } | undefined;
+  for (const [uid, entries] of byPerson) {
+    const leftAt = Math.max(...entries.map((e) => e.away ?? BOOT_AT));
+    const known = entries.map((e) => e.since).filter((t): t is number => !!t);
+    const joinedAt = known.length ? Math.min(...known) : 0;
+    const socketIds = entries.map((e) => e.id);
+    log.socket.info("Picked up connections from before a restart", { roomId, name: entries[0].name, count: entries.length, awaySec: Math.round((Date.now() - leftAt) / 1000) });
+    if (Date.now() - leftAt >= AWAY_MS) {
+      await finishLeave(io, roomId, socketIds, uid, entries[0].name, joinedAt, leftAt, "", "dropped");
+    } else if (uid === joiningUniqueId) {
+      own = { socketIds, joinedAt };
+    } else {
+      await beginLeave(io, { roomId, uniqueId: uid, name: entries[0].name, joinedAt, leftAt, how: "dropped", moment: "", socketIds });
+    }
+  }
+  return own;
 }
 
 /**
@@ -177,34 +337,40 @@ function leaveMoment(timer: TimerState | undefined, leftAt: number): string {
 }
 
 // Must be called while holding the room lock
-// `moment` is leaveMoment() taken when the connection dropped, not after the grace period
-async function finishLeave(io: Server, roomId: string, socketId: string, uniqueId: string, name: string, joinedAt: number, leftAt: number, moment = ""): Promise<void> {
-  if (uniqueId && joinedAt) {
-    logVisitor(uniqueId, `🚪 left room ${roomId} after ${formatStay(leftAt - joinedAt)}${moment}`, name);
-  }
+// Takes their entries off the list and, if that was the last of them, shows the leave
+// in the room's activity dated `leftAt`. `moment` is leaveMoment() taken when they went.
+async function finishLeave(io: Server, roomId: string, socketIds: string[], uniqueId: string, name: string, joinedAt: number, leftAt: number, moment = "", how?: LeaveHow): Promise<void> {
   try {
-    const roomBefore = await getRoom(roomId);
-    const countBefore = roomBefore?.participants.length || 0;
-
-    const participants = await removeParticipant(roomId, socketId);
-    io.to(roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants });
-
-    if (participants.length < countBefore) {
-      await addActivity(roomId, "leave", uniqueId, name);
-      const updatedRoom = await getRoom(roomId);
-      if (updatedRoom) {
-        await emitRoomState(io, roomId, updatedRoom);
-      }
+    const room = await getRoom(roomId);
+    if (!room) return;
+    const ids = new Set(socketIds);
+    // Their name as last shown (they may have set one after joining)
+    name = room.participants.find((e) => ids.has(e.id))?.name ?? name;
+    if (uniqueId && joinedAt) {
+      const lost = how === "dropped" ? " · connection lost" : "";
+      logVisitor(uniqueId, `🚪 left room ${roomId} after ${formatStay(Math.max(0, leftAt - joinedAt))}${moment}${lost}`, name);
     }
 
-    // The developer's last connection is gone: end the session unless they return soon
-    if (roomId === DEV_ROOM_ID && roomBefore?.devLive && uniqueId === roomBefore.hostId &&
-        !participants.some(p => p.uniqueId === uniqueId)) {
-      scheduleDevAwayCheck(io, DEV_AWAY_MS);
-    }
+    const before = room.participants.length;
+    room.participants = room.participants.filter((e) => !ids.has(e.id));
+    const removed = room.participants.length < before;
+    const gone = removed && !room.participants.some((e) => e.uniqueId === uniqueId);
+    // Joins aren't shown for people who never set a name, so neither are their leaves
+    if (gone && name !== "Anonymous") pushActivity(room, "leave", uniqueId, name, undefined, leftAt);
+    if (removed) await saveRoom(room);
+
+    io.to(roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants: room.participants });
+    if (gone) await emitRoomState(io, roomId, room);
   } catch (err) {
     log.socket.error("Disconnect cleanup error", { error: String(err) });
   }
+}
+
+// Must be called while holding the room lock
+// One of several connections of someone who's still here: its entry just goes
+async function dropConnection(io: Server, roomId: string, socketId: string): Promise<void> {
+  const participants = await removeParticipant(roomId, socketId);
+  io.to(roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants });
 }
 
 // ============================================
@@ -227,7 +393,8 @@ function scheduleDevAwayCheck(io: Server, delayMs: number): void {
     withRoomLock(DEV_ROOM_ID, async () => {
       const room = await getRoom(DEV_ROOM_ID);
       if (!room?.devLive) return;
-      if (room.participants.some(p => p.uniqueId === room.hostId)) return;
+      // Back on any connection (being listed as away doesn't count)
+      if (room.hostId && await liveConnections(io, DEV_ROOM_ID, room.hostId) > 0) return;
       await endDevLive(io, room, "developer left");
     }).catch((err) => log.socket.error("Dev away check error", { error: String(err) }));
   }, delayMs);
@@ -253,7 +420,7 @@ async function endDevLive(io: Server, room: RoomState, why: string): Promise<voi
 /** On startup: a session that was live before a restart ends unless the developer reconnects */
 export async function resumeDevRoom(io: Server): Promise<void> {
   const room = await ensureDevRoom();
-  if (room?.devLive) scheduleDevAwayCheck(io, LEAVE_GRACE_MS + DEV_AWAY_MS);
+  if (room?.devLive) scheduleDevAwayCheck(io, DEV_DROP_GRACE_MS + DEV_AWAY_MS);
 }
 
 // ============================================
@@ -309,8 +476,8 @@ async function advanceIfDue(io: Server, roomId: string): Promise<void> {
   log.socket.info("Phase auto-advanced", { roomId, from: phase, to: timer.phase });
 
   // Usage trace, after the room is updated so it can never hold up the timer: one line
-  // per person who was there when a focus session ran to the end (people whose
-  // connection already dropped and are only in the leave grace period don't count)
+  // per person who was there when a focus session ran to the end (people who are
+  // away, or whose page just closed, don't count)
   if (phase === "focus") {
     try {
       const leaving = new Set([...pendingLeaves.values()].filter((p) => p.roomId === roomId).map((p) => p.uniqueId));
@@ -324,42 +491,6 @@ async function advanceIfDue(io: Server, roomId: string): Promise<void> {
     } catch (err) {
       log.socket.warn("Focus-finished trace failed", { error: String(err), roomId });
     }
-  }
-}
-
-async function cleanupStaleParticipants(io: Server, roomId: string): Promise<void> {
-  try {
-    const room = await getRoom(roomId);
-    if (!room) return;
-
-    const socketsInRoom = await io.in(roomId).fetchSockets();
-    const connectedSocketIds = new Set(socketsInRoom.map(s => s.id));
-
-    const verifiedStaleParticipants = room.participants.filter(p => {
-      if (connectedSocketIds.has(p.id)) return false;
-      if (pendingLeaves.has(p.id)) return false; // dropped, but within its grace period
-      const socket = io.sockets.sockets.get(p.id);
-      if (socket && socket.connected) {
-        log.socket.debug("Skipping removal — socket connected but not in room (race)", { socketId: p.id.slice(-6), name: p.name });
-        return false;
-      }
-      return true;
-    });
-
-    if (verifiedStaleParticipants.length > 0) {
-      log.socket.info("Removing stale participants", {
-        roomId,
-        count: verifiedStaleParticipants.length,
-        names: verifiedStaleParticipants.map(p => p.name),
-      });
-
-      const staleSocketIds = new Set(verifiedStaleParticipants.map(p => p.id));
-      room.participants = room.participants.filter(p => !staleSocketIds.has(p.id));
-      await saveRoom(room);
-      io.to(roomId).emit(SOCKET_EVENTS.PARTICIPANTS_UPDATE, { participants: room.participants });
-    }
-  } catch (err) {
-    log.socket.error("Cleanup error", { error: String(err) });
   }
 }
 
@@ -477,11 +608,25 @@ export function setupSocketHandlers(io: Server): void {
           await saveRoom(room);
         }
 
-        // Back within the grace period after a dropped connection: take over the old place quietly
-        const resumed = takePendingLeave(roomId, uniqueId);
-        const result = await addParticipant(roomId, socket.id, uniqueId, name, resumed?.socketId);
+        // This connection already joined (a repeated join): nothing new to announce
+        const alreadyHere = socket.rooms.has(roomId);
+        // Entries left from before a restart; theirs come back to them below
+        const ownStale = await adoptStaleEntries(io, roomId, uniqueId);
+        await releaseName(io, roomId, uniqueId, name);
+        // Back while away, or right after a reload: take over their place quietly
+        const pending = takePendingLeave(roomId, uniqueId);
+        const resumed = pending ?? (ownStale && { ...ownStale, leftAt: BOOT_AT });
+        // Another tab or device of theirs is already here: same visit, no join
+        const otherTabs = resumed || alreadyHere ? 0 : await liveConnections(io, roomId, uniqueId, socket.id);
+        const result = await addParticipant(roomId, socket.id, uniqueId, name, {
+          replace: resumed ? [...resumed.socketIds] : [],
+          announce: !resumed && !alreadyHere && otherTabs === 0,
+        });
 
         if (!result.success) {
+          // Their old place stays theirs while the away time runs
+          if (pending) await beginLeave(io, { ...pending, socketIds: [...pending.socketIds] });
+          else if (ownStale) await beginLeave(io, { roomId, uniqueId, name, joinedAt: ownStale.joinedAt, leftAt: BOOT_AT, how: "dropped", moment: "", socketIds: ownStale.socketIds });
           socket.emit(SOCKET_EVENTS.ERROR, {
             message: result.error || "Failed to join room",
             code: "NAME_TAKEN"
@@ -499,7 +644,6 @@ export function setupSocketHandlers(io: Server): void {
         currentUniqueId = uniqueId;
 
         await ensureUserTodos(roomId, uniqueId, currentUserName);
-        await cleanupStaleParticipants(io, roomId);
         room = await getRoom(roomId);
 
         // Catch up on a phase that ended while nobody was here (or the server restarted)
@@ -522,11 +666,15 @@ export function setupSocketHandlers(io: Server): void {
 
         if (resumed) {
           // Same visit continuing: keep its start time, no new join in the stats or the visitor log
-          joinedAt = resumed.joinedAt;
-          log.socket.info("Reconnected within grace period", { roomId, name, awaySec: Math.round((Date.now() - resumed.leftAt) / 1000) });
+          joinedAt = resumed.joinedAt || result.since || Date.now();
+          const awayMs = Date.now() - resumed.leftAt;
+          log.socket.info("Back in the room", { roomId, name, awaySec: Math.round(awayMs / 1000) });
+          if (awayMs >= 60_000) logVisitor(uniqueId, `↩️ back in room ${roomId} after ${formatStay(awayMs)} away`, name);
+        } else if (alreadyHere || otherTabs > 0) {
+          joinedAt = result.since || Date.now();
         } else {
           track("room_joins", uniqueId);
-          joinedAt = Date.now();
+          joinedAt = result.since || Date.now();
           void logJoin(`room ${roomId}`, uniqueId, name);
           log.socket.info("User joined room", { roomId, name, socketId: socket.id.slice(-6) });
         }
@@ -587,6 +735,7 @@ export function setupSocketHandlers(io: Server): void {
       }
 
       try {
+        await releaseName(io, currentRoomId, currentUniqueId, name);
         const result = await updateParticipantName(
           currentRoomId,
           socket.id,
@@ -1104,23 +1253,27 @@ export function setupSocketHandlers(io: Server): void {
       const uniqueId = currentUniqueId;
       const name = currentUserName;
       const leftAt = Date.now();
-      // What the timer was doing right now, for the leave line (written after the grace period)
+      // A deploy or restart: the next server picks up this room list as it is
+      if (shuttingDown) return;
+      // What the timer was doing right now, for the leave line (written later)
       const moment = leaveMoment((await getRoom(roomId).catch(() => null))?.timer, leftAt);
 
-      // Left on purpose (the page closed the connection) or removed: no grace period
-      if (reason === "client namespace disconnect" || reason === "server namespace disconnect" || socket.data.removed || !uniqueId) {
-        await finishLeave(io, roomId, socket.id, uniqueId, name, joinedAt, leftAt, moment);
+      // Removed from the work-with-dev room: already off the list
+      if (socket.data.removed || !uniqueId) {
+        await finishLeave(io, roomId, [socket.id], uniqueId, name, joinedAt, leftAt, moment);
         return;
       }
 
-      const timer = setTimeout(() => {
-        if (!pendingLeaves.delete(socket.id)) return; // they came back
-        withRoomLock(roomId, () => finishLeave(io, roomId, socket.id, uniqueId, name, joinedAt, leftAt, moment)).catch((err) => {
-          log.socket.error("Delayed leave error", { error: String(err), roomId });
-        });
-      }, LEAVE_GRACE_MS);
-      timer.unref();
-      pendingLeaves.set(socket.id, { roomId, uniqueId, name, joinedAt, leftAt, timer });
+      // Another tab or device of theirs is still here: only this connection goes
+      if (await liveConnections(io, roomId, uniqueId, socket.id) > 0) {
+        await dropConnection(io, roomId, socket.id);
+        return;
+      }
+
+      // Their last connection: the page closed it on purpose (tab closed, left the
+      // room page, a reload), or it dropped and they're away
+      const how: LeaveHow = reason === "client namespace disconnect" || reason === "server namespace disconnect" ? "closed" : "dropped";
+      await beginLeave(io, { roomId, uniqueId, name, joinedAt, leftAt, how, moment, socketIds: [socket.id] });
     });
   });
 }

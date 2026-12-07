@@ -28,6 +28,8 @@ export interface Participant {
   id: string;       // socket id (unique per connection)
   uniqueId: string; // persistent user id (same across tabs)
   name: string;
+  since?: number;   // when this visit started (epoch ms)
+  away?: number;    // their connection dropped at this time and they haven't come back yet (epoch ms)
 }
 
 export interface ChatMessage {

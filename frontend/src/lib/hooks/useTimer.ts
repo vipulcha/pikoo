@@ -339,6 +339,18 @@ export function useTimer(roomId: string, userName: string, uniqueId: string): Us
       }
     };
 
+    // Closing the tab or leaving for another site: close the connection on purpose,
+    // so the room shows "left" now instead of listing them as away for a while (a
+    // reload comes back within the server's short wait, so it shows nothing). Hidden
+    // tabs and app switches don't fire this; they show as away if the connection drops.
+    // A page the browser kept for its Back button rejoins when it's shown again.
+    const handlePageHide = () => {
+      if (socket.connected) socket.disconnect();
+    };
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !blockedRef.current && !socket.connected) socket.connect();
+    };
+
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
     socket.on(SOCKET_EVENTS.ROOM_STATE, handleRoomState);
@@ -347,6 +359,8 @@ export function useTimer(roomId: string, userName: string, uniqueId: string): Us
     socket.on(SOCKET_EVENTS.NEW_MESSAGE, handleNewMessage);
     socket.on(SOCKET_EVENTS.TODOS_UPDATE, handleTodosUpdate);
     socket.on(SOCKET_EVENTS.ERROR, handleError);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handlePageShow);
 
     // If already connected, join room
     if (socket.connected) {
@@ -354,6 +368,8 @@ export function useTimer(roomId: string, userName: string, uniqueId: string): Us
     }
 
     return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
       socket.off(SOCKET_EVENTS.ROOM_STATE, handleRoomState);
