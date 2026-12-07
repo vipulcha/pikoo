@@ -12,6 +12,7 @@ import {
 } from "@/lib/audio";
 import { LOFI_STATIONS } from "@/lib/lofiStations";
 import { trace } from "@/lib/trace";
+import { readStored, writeStored } from "@/lib/safeStorage";
 
 const STORAGE_KEY_SOUND = "pikoo_sound";
 const STORAGE_KEY_VOLUME = "pikoo_volume";
@@ -41,8 +42,8 @@ export function AudioPlayer({ openSignal = 0 }: { openSignal?: number } = {}) {
   // Load saved preferences on mount
   useEffect(() => {
     setIsMounted(true);
-    const savedSound = localStorage.getItem(STORAGE_KEY_SOUND) as SoundId | null;
-    const savedVolume = localStorage.getItem(STORAGE_KEY_VOLUME);
+    const savedSound = readStored(STORAGE_KEY_SOUND) as SoundId | null;
+    const savedVolume = readStored(STORAGE_KEY_VOLUME);
     
     if (savedVolume) {
       setVolume(parseFloat(savedVolume));
@@ -124,7 +125,7 @@ export function AudioPlayer({ openSignal = 0 }: { openSignal?: number } = {}) {
     
     if (soundId === "off") {
       setCurrentSound("off");
-      localStorage.setItem(STORAGE_KEY_SOUND, "off");
+      writeStored(STORAGE_KEY_SOUND, "off");
       return;
     }
 
@@ -132,7 +133,7 @@ export function AudioPlayer({ openSignal = 0 }: { openSignal?: number } = {}) {
     if (!option) return;
 
     setCurrentSound(soundId);
-    localStorage.setItem(STORAGE_KEY_SOUND, soundId);
+    writeStored(STORAGE_KEY_SOUND, soundId);
 
     if (option.type === "noise") {
       // Generated noise
@@ -166,7 +167,7 @@ export function AudioPlayer({ openSignal = 0 }: { openSignal?: number } = {}) {
   // Update volume
   const handleVolumeChange = useCallback((newVolume: number) => {
     setVolume(newVolume);
-    localStorage.setItem(STORAGE_KEY_VOLUME, newVolume.toString());
+    writeStored(STORAGE_KEY_VOLUME, newVolume.toString());
     
     // Update current audio volume
     setNoiseVolume(newVolume);
@@ -179,7 +180,7 @@ export function AudioPlayer({ openSignal = 0 }: { openSignal?: number } = {}) {
   const playStation = useCallback((id: string) => {
     stopAllAudio();
     setCurrentSound("off");
-    localStorage.setItem(STORAGE_KEY_SOUND, "off");
+    writeStored(STORAGE_KEY_SOUND, "off");
     setStation((cur) => {
       trace("music", { pick: cur === id ? "off" : `radio:${id}` });
       return cur === id ? null : id;
