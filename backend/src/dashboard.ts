@@ -119,31 +119,27 @@ const prop = (msg: string, key: string) => msg.match(new RegExp(`(?:^| )${key}=(
 const site = (host: string) => host.replace(/^(?:www|l|lm|m|out)\./, "");
 
 let suggestionCache: { at: number; list: Suggestion[] } | null = null;
-/** Called when a suggestion is saved, so the next refresh shows it */
 // Is this visitor a person? Link checkers (Facebook opens every shared link in a
 // few browsers for a few seconds) run our page like anyone else, often with an
-// up-to-date user agent. What they don't do is touch anything or stay. So once the
-// "✋ interacted" event exists, a visitor first seen after it started counts only if
-// they tapped, clicked, typed or scrolled, or stayed 2 minutes or more in a room or
-// on a page. Visitors first seen before that keep the old rule (bot user agents are
-// left out when the line is logged).
+// up-to-date user agent. What they don't do is touch anything or stay. So a visitor
+// counts only if they tapped, clicked, typed or scrolled ("✋ interacted"), or stayed
+// 2 minutes or more in a room or on a page. (Bot user agents are left out when the
+// line is logged.) Every event kept is newer than the "✋ interacted" event itself
+// (29 Nov), so there's no older rule to fall back on.
 const PERSON_STAY_SEC = 120;
 export function confirmedPeople(events: ActivityEvent[]): (v: string) => boolean {
-  const since = events.find((e) => e.msg.startsWith("✋ interacted"))?.t;
-  if (since === undefined) return () => true;
-  const firstSeen = new Map<string, number>();
   const confirmed = new Set<string>();
   for (const e of events) {
-    if (!firstSeen.has(e.v)) firstSeen.set(e.v, e.t);
     const m = e.msg;
     if (m.startsWith("✋ interacted")) confirmed.add(e.v);
     const leave = m.match(LEAVE_RE);
     if (leave && staySec(leave[2]) >= PERSON_STAY_SEC) confirmed.add(e.v);
     if (m.startsWith("👋 left path=") && parseInt(prop(m, "seen") ?? "0", 10) >= PERSON_STAY_SEC) confirmed.add(e.v);
   }
-  return (v) => confirmed.has(v) || (firstSeen.get(v) ?? Infinity) < since;
+  return (v) => confirmed.has(v);
 }
 
+/** Called when a suggestion is saved, so the next refresh shows it */
 export const forgetSuggestionCache = () => { suggestionCache = null; };
 async function cachedSuggestions(): Promise<Suggestion[]> {
   if (!suggestionCache || Date.now() - suggestionCache.at > 20_000) {
