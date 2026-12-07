@@ -16,7 +16,7 @@ import { ideaVotes, IdeaId } from "./ideas.js";
 interface RoomNow {
   id: string;
   isDev: boolean;
-  people: { v: string; name: string; you: boolean; bot: boolean; unconfirmed: boolean }[];
+  people: { v: string; name: string; you: boolean; bot: boolean; unconfirmed: boolean; away: boolean }[];
   viewers: number; // stream overlays / embeds
   phase: string;
   running: boolean;
@@ -175,7 +175,8 @@ export async function dashboardData(io: Server, viewerUid: string | undefined, t
       if (seen.has(p.uniqueId)) continue;
       seen.add(p.uniqueId);
       const v = visitorId(p.uniqueId);
-      people.push({ v, name: p.name, you: mine.has(v), bot: isCrawler(p.uniqueId), unconfirmed: !mine.has(v) && !isPerson(v) });
+      const away = room.participants.every((e) => e.uniqueId !== p.uniqueId || !!e.away);
+      people.push({ v, name: p.name, you: mine.has(v), bot: isCrawler(p.uniqueId), unconfirmed: !mine.has(v) && !isPerson(v), away });
     }
     let viewers = 0;
     for (const id of sids) if (io.sockets.sockets.get(id)?.data.spectator) viewers++;

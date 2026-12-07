@@ -244,7 +244,11 @@ export function pushActivity(
     details
   };
 
-  room.history.unshift(entry);
+  // Newest first. An entry dated earlier (a leave written after the away time,
+  // dated when they went) goes where it belongs rather than on top.
+  const at = room.history.findIndex((e) => e.timestamp <= entry.timestamp);
+  if (at === -1) room.history.push(entry);
+  else room.history.splice(at, 0, entry);
 
   if (room.history.length > MAX_HISTORY) {
     room.history = room.history.slice(0, MAX_HISTORY);
@@ -511,6 +515,15 @@ export interface AddParticipantResult {
   success: boolean;
   error?: string;
   participants: Participant[];
+  /** When this visit started: now for a new one, earlier when it continues */
+  since?: number;
+}
+
+export interface AddParticipantOptions {
+  /** Entries of the same person whose connections are gone (away, or a reload): take over their place without a join entry */
+  replace?: string[];
+  /** A new visit, shown as a join in the room's activity (false for another tab of someone already here) */
+  announce: boolean;
 }
 
 export async function addParticipant(
@@ -518,8 +531,7 @@ export async function addParticipant(
   socketId: string,
   uniqueId: string,
   participantName: string,
-  /** A dropped connection of the same person, still listed during its grace period: take over its place without a join entry */
-  replaceSocketId?: string
+  { replace = [], announce }: AddParticipantOptions
 ): Promise<AddParticipantResult> {
   const room = await getRoom(roomId);
   if (!room) return { success: false, error: "Room not found", participants: [] };
@@ -527,7 +539,7 @@ export async function addParticipant(
   // Check if this socket is already connected (reconnection)
   const existingSocket = room.participants.find(p => p.id === socketId);
   if (existingSocket) {
-    return { success: true, participants: room.participants };
+    return { success: true, participants: room.participants, since: existingSocket.since };
   }
 
   // Check if name is taken by a DIFFERENT user (different uniqueId).
@@ -543,28 +555,35 @@ export async function addParticipant(
     };
   }
 
-  const previous = replaceSocketId ? room.participants.find(p => p.id === replaceSocketId && p.uniqueId === uniqueId) : undefined;
+  const replaced = new Set(replace);
+  const previous = room.participants.find(p => replaced.has(p.id) && p.uniqueId === uniqueId);
   if (previous) {
     previous.id = socketId;
     previous.name = participantName;
+    delete previous.away;
+    // One place per connection: any other leftover entries of theirs go
+    room.participants = room.participants.filter(p => p === previous || !replaced.has(p.id) || p.uniqueId !== uniqueId);
     await saveRoom(room);
-    return { success: true, participants: room.participants };
+    return { success: true, participants: room.participants, since: previous.since };
   }
 
-  // Add the participant (same user can have multiple tabs)
+  // Add the participant (same user can have multiple tabs; another tab continues their visit)
+  const sameVisit = announce ? undefined : room.participants.find(p => p.uniqueId === uniqueId && p.since);
+  const since = sameVisit?.since ?? Date.now();
   room.participants.push({
     id: socketId,
     uniqueId,
-    name: participantName
+    name: participantName,
+    since,
   });
-  await saveRoom(room);
 
   // Log activity ONLY if not anonymous
-  if (participantName && participantName !== "Anonymous") {
-    await addActivity(roomId, "join", uniqueId, participantName);
+  if (announce && participantName && participantName !== "Anonymous") {
+    pushActivity(room, "join", uniqueId, participantName);
   }
+  await saveRoom(room);
 
-  return { success: true, participants: room.participants };
+  return { success: true, participants: room.participants, since };
 }
 
 export async function removeParticipant(

@@ -16,7 +16,7 @@ const ALERTS_KEY = "pikoo:dashboard-alerts";
 interface RoomNow {
   id: string;
   isDev: boolean;
-  people: { v: string; name: string; you: boolean; bot: boolean; unconfirmed?: boolean }[];
+  people: { v: string; name: string; you: boolean; bot: boolean; unconfirmed?: boolean; away?: boolean }[];
   viewers: number;
   phase: string;
   running: boolean;
@@ -295,6 +295,7 @@ export function DashboardView() {
                           {p.name}
                           {p.you && <span className="text-white/35"> (you)</span>}
                           {p.bot && <span className="text-white/35"> (bot)</span>}
+                          {p.away && <span className="text-white/35" title="Their connection dropped; listed for up to 30 minutes"> (away)</span>}
                           {!p.bot && p.unconfirmed && <span className="text-white/35" title="Hasn't tapped, typed or stayed 2 minutes yet"> (not confirmed yet)</span>}
                         </span>
                       ))}

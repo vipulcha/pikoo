@@ -9,7 +9,7 @@ import dotenv from "dotenv";
 import { initRedis, createRoom, getRoom, addSuggestion, getSuggestions, flushRoomWrites } from "./store.js";
 import { track, readDailyStats, readTotals, logVisitor, markCrawler, markAutomated, isCrawler } from "./stats.js";
 import { LIBRARY_ROOMS, libraryCount, focusedThisWeek } from "./library.js";
-import { setupSocketHandlers, resumeDevRoom } from "./socket.js";
+import { setupSocketHandlers, resumeDevRoom, stopLeaves } from "./socket.js";
 import { devRoomStatus, isDevHostSecret } from "./devRoom.js";
 import { loadActivity } from "./activity.js";
 import { dashboardData, forgetSuggestionCache } from "./dashboard.js";
@@ -532,6 +532,8 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
     // the process halfway through saving
     if (shuttingDown) return;
     shuttingDown = true;
+    // People still in rooms stay listed for the next server to pick up
+    stopLeaves();
     log.server.info("Shutting down, saving queued room writes", { signal });
     if (!(await flushRoomWrites(8000))) log.server.warn("Some room writes did not finish before exit");
     process.exit(0);
