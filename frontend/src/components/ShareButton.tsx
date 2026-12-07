@@ -26,6 +26,11 @@ export function ShareButton({ roomId, link, openSignal = 0 }: ShareButtonProps) 
   const [copied, setCopied] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
+  // Opened by a button further down the page: bring the menu into view
+  useEffect(() => {
+    if (handledSignal > 0) ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [handledSignal]);
+
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };

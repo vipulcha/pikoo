@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Phase } from "@/lib/types";
 import { FocusStats, formatDuration } from "@/lib/hooks/useFocusStats";
 import { roomUrl, whatsappUrl } from "./ShareButton";
+import { LastSeen, timeAgo, whoWasHere } from "@/lib/lastSeen";
 
 const btn = "h-9 px-4 rounded-full text-sm font-medium transition-colors";
 
@@ -21,6 +22,39 @@ function useCopy() {
     }
   };
   return { copied, copy };
+}
+
+// Shown to someone who opened the room when nobody else was in it, though others have
+// used it (a friend who's late, or early): who was here and when, a way to start, and
+// a way to tell them. Takes the place of "Invite a friend".
+export function EmptyRoomNote({ lastSeen, now, startLabel, onStart, onTell, onDismiss }: {
+  lastSeen: LastSeen;
+  now: number;
+  /** Null when only the host can control the timer */
+  startLabel: string | null;
+  onStart: () => void;
+  onTell: () => void;
+  onDismiss: () => void;
+}) {
+  const chip = "h-8 px-3 whitespace-nowrap rounded-full text-xs font-medium transition-colors";
+  return (
+    <div role="note" className="mt-6 mx-auto w-fit max-w-full flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl sm:rounded-full border border-white/10 bg-black/40 backdrop-blur-md pl-4 pr-1.5 py-1.5 text-sm text-white/60">
+      <span className="text-center text-balance">
+        Nobody else is here right now. {whoWasHere(lastSeen)} {timeAgo(now - lastSeen.at)}.
+      </span>
+      <span className="flex items-center gap-1.5">
+        {startLabel && (
+          <button onClick={onStart} className={`${chip} bg-white/10 hover:bg-white/20 text-white`}>
+            {startLabel}
+          </button>
+        )}
+        <button onClick={onTell} className={`${chip} bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200`}>
+          Tell them you&apos;re here
+        </button>
+        <button onClick={onDismiss} className="w-7 h-7 rounded-full text-white/40 hover:text-white/80 hover:bg-white/10" aria-label="Dismiss">✕</button>
+      </span>
+    </div>
+  );
 }
 
 // Shown when you're the only one in the room

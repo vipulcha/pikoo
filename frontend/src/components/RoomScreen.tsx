@@ -5,7 +5,8 @@ import { useTimer } from "@/lib/hooks/useTimer";
 import { Timer } from "@/components/Timer";
 import { Controls } from "@/components/Controls";
 import { AddTimeButtons } from "@/components/AddTimeButtons";
-import { InviteNudge, SessionSummary } from "@/components/GrowthCards";
+import { EmptyRoomNote, InviteNudge, SessionSummary } from "@/components/GrowthCards";
+import { othersLastSeen } from "@/lib/lastSeen";
 import { ScheduleChip, ScheduleDialog, RoomMoreMenu, LeaderboardDialog } from "@/components/GroupFeatures";
 import { useFocusStats } from "@/lib/hooks/useFocusStats";
 import { ParticipantCount } from "@/components/ParticipantCount";
@@ -67,6 +68,12 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
   const [pendingActiveFromWelcome, setPendingActiveFromWelcome] = useState(false);
   const prevPhaseRef = useRef<Phase | null>(null);
   const [inviteDismissed, setInviteDismissed] = useState(false);
+  // Opened the room when nobody else was in it, though others have used it: decided on
+  // the first room state, and over once someone else comes in
+  const [emptyArrival, setEmptyArrival] = useState<boolean | null>(null);
+  const [emptyNoteDismissed, setEmptyNoteDismissed] = useState(false);
+  const emptyNoteTraced = useRef(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [showSchedule, setShowSchedule] = useState(false);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showSuggest, setShowSuggest] = useState(false);
@@ -104,6 +111,25 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
   );
 
   const { stats: focusStats, finishedId } = useFocusStats(room?.timer, room?.history);
+
+  // The empty-room note: who was here and when, for someone who arrives to find nobody
+  const lastSeen = room && uniqueId ? othersLastSeen(room.history, room.participants, uniqueId, userName ?? "") : null;
+  // Anyone else listed, away included (a locked phone may still be focusing)
+  const othersHere = !!room && room.participants.some((p) => p.uniqueId !== uniqueId);
+  if (room && uniqueId && emptyArrival === null) setEmptyArrival(!dev && !othersHere && !!lastSeen);
+  else if (emptyArrival && othersHere) setEmptyArrival(false);
+  const showEmptyNote = !!emptyArrival && !emptyNoteDismissed && !showWelcomePrompt && !showNamePrompt && !!lastSeen;
+  useEffect(() => {
+    if (!showEmptyNote) return;
+    if (!emptyNoteTraced.current) {
+      emptyNoteTraced.current = true;
+      trace("tip", { id: "empty_room", act: "shown" });
+    }
+    // Keeps "was here 5 min ago" current
+    const first = setTimeout(() => setNowTick(Date.now()), 0);
+    const every = setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => { clearTimeout(first); clearInterval(every); };
+  }, [showEmptyNote]);
 
   // Work-with-dev room: leave when the developer ends the session (they themselves stay
   // to go live again), or when the server refuses this browser
@@ -383,6 +409,8 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
   };
 
   // Tips: only in breaks and while paused, never during a running focus block
+  // The timer is at the very start of a focus block, not mid-way through someone else's
+  const freshFocus = timer.phase === "focus" && !timer.running && timer.remainingSecWhenPaused === settings.focusSec;
   const showSummary = !!finishedId && finishedId !== dismissedSummaryId && timer.phase !== "focus" && (focusStats.lastSessionSec ?? 0) >= 60;
   // ...and not while the "Session done" card (its own call to action) is up
   const tipsVisible = (!timer.running || timer.phase !== "focus") && !showWelcomePrompt && !showSessionPrompt && !showSummary;
@@ -654,9 +682,10 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
             />
             {/* Not behind the "what are you working on?" prompts: it fades in once they're closed.
                 The session prompt only draws when there are unfinished tasks to pick from;
-                otherwise its flag stays on all focus block while nothing is on screen */}
+                otherwise its flag stays on all focus block while nothing is on screen.
+                Not for a session that was running before they arrived to an empty room either */}
             <NotifyAsk
-              active={timer.running && timer.phase === "focus" && !showWelcomePrompt && !(showSessionPrompt && !!myTodos?.todos.some((t) => !t.completed))}
+              active={timer.running && timer.phase === "focus" && !showWelcomePrompt && !showEmptyNote && !(showSessionPrompt && !!myTodos?.todos.some((t) => !t.completed))}
               where="room_focus"
               className="mt-4"
             />
@@ -685,8 +714,32 @@ export function RoomScreen({ roomId, dev }: RoomScreenProps) {
                 onEnableNotifications={() => { void requestNotificationPermission("summary"); }}
                 onInvite={() => setShareSignal((n) => n + 1)}
               />
+            ) : showEmptyNote && lastSeen ? (
+              <EmptyRoomNote
+                lastSeen={lastSeen}
+                now={nowTick}
+                startLabel={controlsLocked ? null : freshFocus ? "Start focusing" : `Start a fresh ${Math.round(settings.focusSec / 60)} min`}
+                onStart={() => {
+                  trace("tip", { id: "empty_room", act: "click", via: "start" });
+                  // Not someone else's leftover session or break: a full focus block of their own
+                  if (!freshFocus) {
+                    if (timer.phase === "focus") actions.reset();
+                    else actions.skip("manual");
+                  }
+                  actions.start();
+                  setEmptyNoteDismissed(true);
+                }}
+                onTell={() => {
+                  trace("tip", { id: "empty_room", act: "click", via: "tell" });
+                  setShareSignal((n) => n + 1);
+                }}
+                onDismiss={() => {
+                  trace("tip", { id: "empty_room", act: "later" });
+                  setEmptyNoteDismissed(true);
+                }}
+              />
             ) : (
-              !dev && !inviteDismissed &&
+              !dev && !inviteDismissed && !emptyArrival &&
               new Set(participants.map((p) => p.uniqueId)).size <= 1 && (
                 <InviteNudge roomId={roomId} onDismiss={() => setInviteDismissed(true)} />
               )
