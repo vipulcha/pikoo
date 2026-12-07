@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { readStored, removeStored, writeStored } from "@/lib/safeStorage";
 
 interface NamePromptProps {
   isOpen: boolean;
@@ -20,7 +21,7 @@ export function NamePrompt({ isOpen, onSubmit, title = "Enter your name", subtit
 
   // Load saved name from localStorage
   useEffect(() => {
-    const savedName = localStorage.getItem(STORAGE_KEY);
+    const savedName = readStored(STORAGE_KEY);
     if (savedName) {
       setName(savedName);
     }
@@ -48,7 +49,7 @@ export function NamePrompt({ isOpen, onSubmit, title = "Enter your name", subtit
     }
 
     // Save to localStorage for future sessions
-    localStorage.setItem(STORAGE_KEY, trimmedName);
+    writeStored(STORAGE_KEY, trimmedName);
     onSubmit(trimmedName);
   };
 
@@ -99,30 +100,31 @@ export function NamePrompt({ isOpen, onSubmit, title = "Enter your name", subtit
 // Helper to get saved name
 export function getSavedName(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem(STORAGE_KEY);
+  return readStored(STORAGE_KEY);
 }
 
 // Helper to save name
 export function saveName(name: string): void {
   if (typeof window === "undefined") return;
-  localStorage.setItem(STORAGE_KEY, name);
+  writeStored(STORAGE_KEY, name);
 }
 
 // Helper to clear saved name (used when name is taken)
 export function clearSavedName(): void {
   if (typeof window === "undefined") return;
-  localStorage.removeItem(STORAGE_KEY);
+  removeStored(STORAGE_KEY);
 }
 
-// Helper to get or create unique user ID (persistent across sessions)
+// Helper to get or create unique user ID (persistent across sessions; for this page
+// only if the browser blocks site data)
 export function getUserId(): string {
   if (typeof window === "undefined") return "";
-  
-  let userId = localStorage.getItem(USER_ID_KEY);
+
+  let userId = readStored(USER_ID_KEY);
   if (!userId) {
     // Generate a unique ID
     userId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
-    localStorage.setItem(USER_ID_KEY, userId);
+    writeStored(USER_ID_KEY, userId);
   }
   return userId;
 }
@@ -131,11 +133,11 @@ export function getUserId(): string {
 // so others who can see our user id can't join as us.
 export function getUserSecret(): string {
   if (typeof window === "undefined") return "";
-  let secret = localStorage.getItem(USER_SECRET_KEY);
+  let secret = readStored(USER_SECRET_KEY);
   if (!secret) {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     secret = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-    localStorage.setItem(USER_SECRET_KEY, secret);
+    writeStored(USER_SECRET_KEY, secret);
   }
   return secret;
 }
