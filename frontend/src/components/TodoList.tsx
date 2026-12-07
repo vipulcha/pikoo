@@ -78,7 +78,8 @@ export function TodoList({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
 
-  const todos = userTodos?.todos || [];
+  // The same array between renders unless the list changed (the memos below depend on it)
+  const todos = useMemo(() => userTodos?.todos || [], [userTodos?.todos]);
   const activeTodoId = userTodos?.activeTodoId || null;
   const isPublic = userTodos?.isPublic ?? true;
 

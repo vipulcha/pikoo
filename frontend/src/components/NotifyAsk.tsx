@@ -25,8 +25,10 @@ interface NotifyAskProps {
 // they tap Turn on.
 export function NotifyAsk({ active, where, className = "" }: NotifyAskProps) {
   const [answered, setAnswered] = useStoredValue(ASK_KEY);
-  // "unsupported" on the server; nothing renders before `ready`, so no hydration mismatch
-  const [permission, setPermission] = useState(getNotificationPermission);
+  // Read on every render, so turning notifications on elsewhere (the room's settings)
+  // hides this too. "unsupported" on the server; nothing renders before `ready`, so
+  // no hydration mismatch.
+  const permission = getNotificationPermission();
   const [ready, setReady] = useState(false);
   const traced = useRef(false);
 
@@ -59,7 +61,7 @@ export function NotifyAsk({ active, where, className = "" }: NotifyAskProps) {
   const turnOn = async () => {
     trace("tip", { id: "notify_ask", act: "click" });
     setAnswered("asked");
-    setPermission(await requestNotificationPermission(where));
+    await requestNotificationPermission(where);
   };
   const later = () => {
     trace("tip", { id: "notify_ask", act: "later" });

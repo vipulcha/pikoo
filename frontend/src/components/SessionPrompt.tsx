@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { TodoItem, UserTodos } from "@/lib/types";
+import { UserTodos } from "@/lib/types";
 import { trace } from "@/lib/trace";
 
 interface SessionPromptProps {

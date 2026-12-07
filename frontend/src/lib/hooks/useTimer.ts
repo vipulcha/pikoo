@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Socket } from "socket.io-client";
 import { RoomState, RoomSettings, RoomSchedule, TimerState, Participant, ChatMessage, UserTodos, SOCKET_EVENTS, MAX_ADD_TIME_SEC, MAX_REMAINING_SEC } from "../types";
-import { connectSocket, disconnectSocket, getSocket } from "../socket";
+import { connectSocket, disconnectSocket } from "../socket";
 import { notifyRoomJoin } from "../audio";
 import { serverNow, syncClock } from "../clock";
 import { getUserSecret } from "@/components/NamePrompt";
@@ -582,7 +582,7 @@ export function useTimer(roomId: string, userName: string, uniqueId: string): Us
         const newSettings = { ...prev.settings, ...settings };
 
         // If timer is paused, update duration if relevant setting changed
-        let updatedTimer = { ...prev.timer };
+        const updatedTimer = { ...prev.timer };
 
         // NOTE: We update lastUpdatedAt on the timer even for settings changes
         // This ensures the Conflict Resolution in handleRoomState respects this change
